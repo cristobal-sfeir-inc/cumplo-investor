@@ -55,6 +55,12 @@ class Rule(BaseModel):
         return self
 
 
+class Rules(BaseModel):
+    """Every rule, in the order in which they're tried."""
+
+    rules: list[Rule]  # NOTE: Inside an object because the API gateway doesn't accept a list as a body
+
+
 class Limits(BaseModel):
     """
     Maximums that no order may exceed.

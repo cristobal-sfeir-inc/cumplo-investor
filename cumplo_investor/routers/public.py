@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 
 from cumplo_investor.business.service import NotReadyError
 from cumplo_investor.dependencies import CurrentService, CurrentStore, CurrentUser
-from cumplo_investor.models import Limits, Person, Rule
+from cumplo_investor.models import Limits, Person, Rules
 
 router = APIRouter(prefix="/investing")
 
@@ -28,9 +28,9 @@ def _get_settings(id_user: CurrentUser, store: CurrentStore) -> dict:
 
 
 @router.put("/rules")
-def _set_rules(id_user: CurrentUser, payload: list[Rule], service: CurrentService) -> dict:
+def _set_rules(id_user: CurrentUser, payload: Rules, service: CurrentService) -> dict:
     """Replace every rule."""
-    return _describe(service.set_rules(id_user, payload))
+    return _describe(service.set_rules(id_user, payload.rules))
 
 
 @router.put("/limits")
