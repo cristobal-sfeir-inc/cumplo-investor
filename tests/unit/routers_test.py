@@ -49,7 +49,7 @@ def test_from_settings_to_order(api: TestClient, store: MemoryStore) -> None:
     now = datetime.now(UTC)
     assert api.get("/investing", headers=HEADERS).json()["missing_limits"] == list(Limits.model_fields)
     assert api.post("/investing/start", headers=HEADERS).status_code == 409
-    assert api.put("/investing/rules", json=[RULE], headers=HEADERS).json()["rules"][0]["amount"] == 100_000
+    assert api.put("/investing/rules", json={"rules": [RULE]}, headers=HEADERS).json()["rules"][0]["amount"] == 100_000
     assert api.put("/investing/limits", json=limits().json(), headers=HEADERS).json()["missing_limits"] == []
     assert api.post("/investing/start", headers=HEADERS).json()["mode"] == "DRY_RUN"
 
@@ -67,7 +67,7 @@ def test_from_settings_to_order(api: TestClient, store: MemoryStore) -> None:
 )
 def test_wrong_rules(api: TestClient, change: dict) -> None:
     """Should explain what is wrong and keep nothing."""
-    assert api.put("/investing/rules", json=[RULE | change], headers=HEADERS).status_code == 422
+    assert api.put("/investing/rules", json={"rules": [RULE | change]}, headers=HEADERS).status_code == 422
     assert api.get("/investing", headers=HEADERS).json()["rules"] == []
 
 
