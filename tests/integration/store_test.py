@@ -1,0 +1,68 @@
+"""
+Run against the Firestore emulator.
+
+See `make integration`.
+
+"""
+
+import os
+from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+
+import pytest
+import ulid
+from google.cloud.firestore import Client
+
+from cumplo_investor.business.service import InvestingService
+from cumplo_investor.integrations.firestore import FirestoreStore
+from cumplo_investor.models import Mode, Person
+from tests.conftest import NOW, USER, build, holdings, person
+
+pytestmark = pytest.mark.skipif(not os.getenv("FIRESTORE_EMULATOR_HOST"), reason="Needs the Firestore emulator")
+
+COPIES = 8
+
+
+@pytest.fixture
+def store() -> Generator[FirestoreStore]:
+    client = Client(project=f"test-{ulid.new()}".lower(), database="investing")
+    yield FirestoreStore(client)
+    client.close()
+
+
+def test_settings(store: FirestoreStore) -> None:
+    """Should be off for somebody new, and keep everything."""
+    assert store.get_person(USER) == Person()
+    assert store.list_active() == []
+    settings = person()
+    store.update_person(USER, lambda _: settings)
+    assert store.get_person(USER).json() == settings.json()
+    assert store.list_active() == [USER]
+    store.update_person(USER, lambda x: x.model_copy(update={"mode": Mode.OFF}))
+    assert store.list_active() == []
+
+
+def test_older_portfolio(store: FirestoreStore) -> None:
+    """Should keep the newest."""
+    store.save_holdings(USER, holdings(balance=1))
+    store.save_holdings(USER, holdings(balance=2, as_of=NOW - timedelta(hours=1)))
+    known = store.get_holdings(USER)
+    assert known
+    assert known.balance == 1
+
+
+def test_many_workers_for_the_same_budget(store: FirestoreStore) -> None:
+    """Should never create the same order twice, or exceed the budget of the day."""
+    store.update_person(USER, lambda _: person(bounds={"per_day": 600_000}))
+    store.save_holdings(USER, holdings())
+    service = InvestingService(store, lambda: NOW)
+    requests = [build(x) for x in range(1, 7)]
+    with ThreadPoolExecutor(COPIES) as executor:
+        for _ in executor.map(lambda x: service.consider(requests[x % 3 :], NOW), range(COPIES)):
+            pass
+    service.consider(requests, NOW)
+    orders = store.get_orders(USER)
+    assert len(orders) == len({x.id_funding_request for x in orders}) == 3
+    assert store.get_person(USER).orders == 3
+    assert len(store.get_decisions(USER)) == 6
