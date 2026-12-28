@@ -1,0 +1,17 @@
+services:
+  cumplo-investor:
+    image: cumplo-investor
+    env_file: .env
+    ports:
+      - 8000:8080
+    build:
+      context: .
+      target: development
+      secrets:
+        - cumplo_pypi_token
+    volumes:
+      - ./cumplo_investor:/app/cumplo_investor
+
+secrets:
+  cumplo_pypi_token:
+    environment: CUMPLO_PYPI_TOKEN

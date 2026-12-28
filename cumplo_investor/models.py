@@ -1,0 +1,138 @@
+"""
+Rules, limits and orders of each person.
+
+Amounts are Chilean pesos.
+
+"""
+
+from datetime import datetime
+from enum import StrEnum
+from typing import Any, Self
+
+import ulid
+from cumplo_common.models import BaseModel, FilterConfiguration, FundingRequest
+from pydantic import Field, field_validator, model_validator
+
+MINIMUM_INVESTMENT = 100_000  # NOTE: Set by Cumplo
+
+
+class Mode(StrEnum):
+    """
+    What is done with an opportunity that qualifies.
+
+    There's no mode that invests, because nothing in this service is able to.
+
+    """
+
+    OFF = "OFF"
+    DRY_RUN = "DRY_RUN"  # It's only recorded
+
+
+class Rule(BaseModel):
+    """Which opportunities to choose, and how much to invest in each one."""
+
+    name: str = Field(min_length=1, max_length=50)
+    enabled: bool = True
+    filter: FilterConfiguration  # NOTE: A copy, so that changing the filters of the alerts never affects this
+    amount: int = Field(ge=MINIMUM_INVESTMENT)
+    expires_in_minutes: int = Field(ge=5, le=24 * 60)
+    from_hour: int = Field(ge=0, le=23)  # In Chile's time
+    to_hour: int = Field(ge=1, le=24)
+
+    @field_validator("filter", mode="before")
+    @classmethod
+    def _identify(cls, value: Any) -> Any:
+        """Give the filter an ID, which nobody uses here but its model requires."""
+        return {"id": str(ulid.new()), **value} if isinstance(value, dict) else value
+
+    @model_validator(mode="after")
+    def _validate(self) -> Self:
+        """Require some condition, because an empty filter accepts everything."""
+        if not self.filter.model_dump(exclude={"id", "name", "ignore_dicom"}, exclude_defaults=True):
+            raise ValueError("The filter needs at least one condition")
+        if self.from_hour >= self.to_hour:
+            raise ValueError("from_hour must be before to_hour")
+        return self
+
+
+class Limits(BaseModel):
+    """
+    Maximums that no order may exceed.
+
+    One that is missing blocks everything.
+
+    """
+
+    per_order: int | None = Field(None, ge=0)
+    per_day: int | None = Field(None, ge=0)
+    per_week: int | None = Field(None, ge=0)
+    per_month: int | None = Field(None, ge=0)
+    per_borrower: int | None = Field(None, ge=0)
+    per_payer: int | None = Field(None, ge=0)
+    total_invested: int | None = Field(None, ge=0)
+    open_orders: int | None = Field(None, ge=0)
+    minimum_cash: int | None = Field(None, ge=0)  # What must be left available
+
+    @property
+    def missing(self) -> list[str]:
+        """Names of the limits that aren't set."""
+        return [name for name in type(self).model_fields if getattr(self, name) is None]
+
+
+class Person(BaseModel):
+    """How somebody wants to invest."""
+
+    mode: Mode = Mode.OFF
+    rules: list[Rule] = Field(default_factory=list)
+    limits: Limits = Field(default_factory=Limits)  # pyright: ignore[reportArgumentType]
+    orders: int = 0  # NOTE: It changes with each order, so that two of them can never use the same budget
+
+
+class Terms(BaseModel):
+    """Conditions of an opportunity when the order was created."""
+
+    borrower: str
+    payers: list[str]
+    credit_type: str
+    irr: float
+    net_annual_return: float | None
+    duration: str
+    due_date: str
+    installments: int
+    remaining: int
+
+    @classmethod
+    def of(cls, funding_request: FundingRequest) -> "Terms":
+        """Take the conditions of a funding request."""
+        net = funding_request.net_annual_return
+        return cls(
+            borrower=funding_request.borrower.name or "",
+            payers=[x.name or "" for x in funding_request.debtors],
+            credit_type=funding_request.credit_type,
+            irr=float(funding_request.irr),
+            net_annual_return=None if net is None else float(net),
+            duration=str(funding_request.duration),
+            due_date=funding_request.due_date,
+            installments=funding_request.installments,
+            remaining=funding_request.maximum_investment,
+        )
+
+
+class Order(BaseModel):
+    """Investment that would have been proposed."""
+
+    id_funding_request: int
+    rule: str
+    amount: int
+    entry_fee: int
+    terms: Terms
+    created_at: datetime
+    expires_at: datetime
+
+
+class Decision(BaseModel):
+    """Why an opportunity was chosen or not, since a given moment."""
+
+    id_funding_request: int
+    at: datetime
+    reasons: list[str]  # Empty if it was chosen

@@ -1,55 +1,34 @@
 # cumplo-investor
 
 ## Overview
-Automatic investment service that receives funding-request events and places investments on
-behalf of users via the Cumplo API. **Not yet implemented** — stub repo (README + LICENSE +
-.gitignore only); no source code exists.
+FastAPI service on Cloud Run (Santiago) that applies each person's rules and limits to the available opportunities and
+records what it would invest in. It has no access to accounts and can't invest.
 
-## Stack (intended)
-Python 3.13, Poetry, FastAPI, Pydantic v2. Persistence: Firestore. Async fan-out: Pub/Sub
-(with Cloud Tasks). Deployed on Cloud Run. Consumes `cumplo-common` for shared domain logic,
-Firestore client, and Pub/Sub middleware.
-
-## Build & Test
-No Makefile or pyproject.toml exists yet. When code is scaffolded, the standard commands will be:
-
+## Build & Run
 - Install deps: `poetry install`
-- Run tests: `poetry run pytest`
-- Auto-fix lint + format: `make format`
-- Verify code quality (CI gate): `make lint`
-- Full local CI simulation: `make check`
-- Build Docker image: `make build`
+- Auto-fix lint + format: `make format`. Verify (CI gate): `make lint`
+- Run tests: `poetry run pytest`, or `make integration` with the Firestore emulator
 
-## CI/CD
-Only `.github/workflows/pr-title.yml` is active — enforces conventional-commit format on PR
-titles (e.g. `feat: Add investment endpoint`). No lint, test, or deploy pipeline exists yet.
+Python 3.13, Poetry 2.4.x.
 
-When code lands, the standard pattern applies: GitHub Actions `ci.yml` runs `make lint` + pytest
-on every PR; Cloud Build deploys to Cloud Run on merge to `master`.
+## Architecture
+- `business/evaluation.py`: the decision, as pure functions. `business/service.py`: applies it to everybody.
+- `ports.py`: what the business logic needs. `integrations/firestore`: where it's kept, in the `investing` database.
+- `routers/private.py` receives `funding_request.available` from spotter and `portfolio.updated` from accountant.
 
-## Git workflow
-- Branch prefixes: `feat/`, `fix/`, `chore/`, `ci/`. Conventional-commit subjects.
-- PR title must start with an uppercase letter after the type prefix.
-- `master` is protected: every change needs a **PR + code-owner review** (`@cnsfeir-reviewer`).
-  **Never push directly to `master`** — it is rejected by the ruleset.
+## Rules that must not be broken
+- **Whenever something is missing, old or doesn't add up, the answer is no.**
+- **Orders are created inside a transaction that also changes the person's document**, so that two workers never use the
+  same budget. Never create one in another way.
+- There's one order per person and opportunity, ever. Its ID is the opportunity's.
+- Nothing here may contact Cumplo or hold a password. A test checks it.
+- Payments, amounts and limits are whole Chilean pesos. Days, weeks and months follow Chile's time.
+- Without payers, the borrower counts as the payer for `per_payer`.
 
-## Architecture notes
-- Triggered by Pub/Sub events from `cumplo-spotter` (filtered funding-request notifications).
-- Reads per-user investment preferences from Firestore to decide amount and eligibility.
-- Calls the Cumplo API (authenticated via `cumplo-authenticator`) to place the investment.
-- This service actually spends real money — investment logic must be gated behind user config
-  and tested thoroughly before any live deployment.
+## Git Workflow
+- Branch prefixes: `feat/`, `fix/`, `chore/`, `ci/`. Conventional-commit subjects, with an uppercase first letter.
+- `master` is protected: every change requires a PR.
+- The repo is public: no real companies, people or amounts in the tests.
 
-## Gotchas
-- **No code yet.** No Makefile, pyproject.toml, or Python source exists — this is a pure stub.
-- When scaffolding, pull `cumplo-common` from the private Artifact Registry PyPI. A
-  `cumplo-pypi-credentials.json` SA key is required locally (gitignored); CI uses Workload
-  Identity Federation.
-- Follow the multi-stage Dockerfile and `poetry.toml` patterns from `cumplo-herald` or
-  `cumplo-spotter` as the Cloud Run reference.
-- **Idempotency is critical.** Pub/Sub delivers at-least-once; investing twice on the same
-  request would be a real financial error. Design with a dedup key from day one.
-
-## Before committing
-After making changes, run the lint/format commands and ensure they pass; check no hardcoded
-secrets — before committing.
+## Build and deploy
+`cloudbuild.yaml` builds and deploys. There's no trigger yet, so it's run by hand.

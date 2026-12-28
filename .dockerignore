@@ -1,0 +1,13 @@
+# Exclude: everything
+*
+
+# Include: application files
+!cumplo_investor
+
+# Include: build files
+!pyproject.toml
+!poetry.toml
+!poetry.lock
+
+# Include: miscelaneous files
+!entrypoint.sh
