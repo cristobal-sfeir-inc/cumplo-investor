@@ -20,12 +20,13 @@ class Mode(StrEnum):
     """
     What is done with an opportunity that qualifies.
 
-    There's no mode that invests, because nothing in this service is able to.
+    The orders are sent by another service, which has its own permissions.
 
     """
 
     OFF = "OFF"
     DRY_RUN = "DRY_RUN"  # It's only recorded
+    AUTOMATIC = "AUTOMATIC"  # It's ordered
 
 
 class Rule(BaseModel):
@@ -128,7 +129,12 @@ class Terms(BaseModel):
 
 
 class Order(BaseModel):
-    """Investment that would have been proposed."""
+    """
+    Investment decided by a rule.
+
+    By itself, it's only a record of what would have been done.
+
+    """
 
     id_funding_request: int
     run: str | None = None
@@ -138,6 +144,58 @@ class Order(BaseModel):
     terms: Terms
     created_at: datetime
     expires_at: datetime
+
+
+class OrderStatus(StrEnum):
+    """What happened to an order that somebody else must send."""
+
+    REQUESTED = "requested"
+    BLOCKED = "blocked"  # It was never sent, so it can be tried again
+    ACCEPTED = "accepted"
+    UNKNOWN = "unknown"  # It may have been invested
+    CONFIRMED = "confirmed"
+    REJECTED = "rejected"
+
+    def can_become(self, status: "OrderStatus") -> bool:
+        """Whether a change is possible, because the events may arrive repeated and in any order."""
+        return _PROGRESS[self] < _PROGRESS[status]
+
+
+_PROGRESS = {
+    OrderStatus.REQUESTED: 0,
+    OrderStatus.BLOCKED: 1,
+    OrderStatus.ACCEPTED: 2,
+    OrderStatus.UNKNOWN: 2,
+    OrderStatus.REJECTED: 3,
+    OrderStatus.CONFIRMED: 4,  # NOTE: What is in the account always wins
+}
+
+
+class RealOrder(Order):
+    """
+    Investment that is really requested.
+
+    There's only one for each opportunity, whatever the run.
+
+    """
+
+    status: OrderStatus = OrderStatus.REQUESTED
+    reason: str | None = None
+    attempts: int = 1
+    retryable: bool = True
+    updated_at: datetime
+
+    @property
+    def is_active(self) -> bool:
+        """Whether its money was used, or may be."""
+        return self.status not in {OrderStatus.BLOCKED, OrderStatus.REJECTED}
+
+    def settle(self, status: OrderStatus, reason: str | None, at: datetime, *, retryable: bool = True) -> "RealOrder":
+        """Note what happened, unless it's older than what is known."""
+        is_old = status is OrderStatus.BLOCKED and at < self.created_at  # NOTE: It's about an earlier attempt
+        if is_old or not self.status.can_become(status):
+            return self
+        return self.model_copy(update={"status": status, "reason": reason, "updated_at": at, "retryable": retryable})
 
 
 class Decision(BaseModel):

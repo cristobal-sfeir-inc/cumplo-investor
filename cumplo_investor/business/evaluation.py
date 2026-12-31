@@ -6,7 +6,7 @@ Pure functions. Whenever something needed is missing or old, the answer is no.
 """
 
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
 from typing import NamedTuple
@@ -14,10 +14,24 @@ from typing import NamedTuple
 from cumplo_common import filters
 from cumplo_common.models import Currency, FundingRequest, Holdings
 
-from cumplo_investor.models import MINIMUM_INVESTMENT, Limits, Mode, Order, Person, Rule, Terms
+from cumplo_investor.models import (
+    MINIMUM_INVESTMENT,
+    Limits,
+    Mode,
+    Order,
+    OrderStatus,
+    Person,
+    RealOrder,
+    Rule,
+    Terms,
+)
 from cumplo_investor.utils.constants import TIMEZONE
 
 MAXIMUM_AGE = timedelta(hours=2)  # NOTE: Accounts are read every hour
+ANSWERED_WITHIN = timedelta(minutes=5)  # Since the order expires
+CONSIDERED_EVERY = timedelta(minutes=15)  # NOTE: There's a reading every five minutes
+MAXIMUM_ATTEMPTS = 3
+REAL_ORDERS_EXPIRE_IN = timedelta(minutes=10)
 ROUNDING = 1_000  # So that spending what's left gives a tidy amount
 
 
@@ -39,7 +53,7 @@ def plan_orders(
     funding_requests: Iterable[FundingRequest],
     person: Person,
     holdings: Holdings | None,
-    orders: list[Order],
+    orders: Sequence[Order],
     now: datetime,
 ) -> list[Proposal]:
     """
@@ -48,8 +62,8 @@ def plan_orders(
     Those that already have an order are left out.
 
     """
-    orders = get_current(orders, person)
-    ordered = {x.id_funding_request for x in orders}
+    orders = list(orders)
+    ordered = {x.id_funding_request for x in get_current(orders, person)}
     proposals: list[Proposal] = []
     for funding_request in prioritize(funding_requests):
         if funding_request.id in ordered:
@@ -70,13 +84,53 @@ def prioritize(funding_requests: Iterable[FundingRequest]) -> list[FundingReques
     return sorted(funding_requests, key=lambda x: (x.net_annual_return is None, -(x.net_annual_return or 0), x.id))
 
 
-def get_current(orders: list[Order], person: Person) -> list[Order]:
-    """Get the orders of the current run, because the money of earlier ones was never used."""
-    return [x for x in orders if x.run == person.run]
+def get_held(  # noqa: PLR0913, PLR0917
+    funding_requests: Iterable[FundingRequest],
+    person: Person,
+    holdings: Holdings | None,
+    orders: Sequence[Order],
+    now: datetime,
+    considered_at: datetime | None,
+) -> list[int]:
+    """
+    Get the opportunities that are taken care of, because they were ordered or are about to be.
+
+    An alert must never be lost, so neither an order without an answer nor a plan that nobody is carrying out count.
+
+    """
+    if person.mode is not Mode.AUTOMATIC:
+        return []
+    candidates = list(funding_requests)
+    ordered = {x.id_funding_request for x in get_current(orders, person) if not _is_unanswered(x, now)}
+    if not considered_at or now - considered_at > CONSIDERED_EVERY:
+        return [x.id for x in candidates if x.id in ordered]
+    chosen = {
+        x.funding_request.id for x in plan_orders(candidates, person, holdings, orders, now) if x.evaluation.order
+    }
+    return [x.id for x in candidates if x.id in ordered | chosen]
+
+
+def _is_unanswered(order: Order, now: datetime) -> bool:
+    """Whether the answer about an order should have arrived."""
+    if not isinstance(order, RealOrder) or order.status is not OrderStatus.REQUESTED:
+        return False
+    return now - order.expires_at > ANSWERED_WITHIN
+
+
+def get_current(orders: Sequence[Order], person: Person) -> list[Order]:
+    """
+    Get the orders whose money was used, or may be.
+
+    What earlier practice runs did never was.
+
+    """
+    if person.mode is Mode.AUTOMATIC:
+        return [x for x in orders if isinstance(x, RealOrder) and x.is_active]
+    return [x for x in orders if x.run == person.run and not isinstance(x, RealOrder)]
 
 
 def evaluate(
-    funding_request: FundingRequest, person: Person, holdings: Holdings | None, orders: list[Order], now: datetime
+    funding_request: FundingRequest, person: Person, holdings: Holdings | None, orders: Sequence[Order], now: datetime
 ) -> Evaluation:
     """
     Decide what to do with an opportunity.
@@ -84,6 +138,9 @@ def evaluate(
     The first rule that allows it wins.
 
     """
+    earlier = find_earlier(funding_request, person, orders)
+    if earlier and (obstacle := find_earlier_obstacle(earlier)):
+        return Evaluation(None, [obstacle])
     orders = get_current(orders, person)
     if obstacle := find_obstacle(funding_request, person, holdings, orders, now):
         return Evaluation(None, [obstacle])
@@ -101,9 +158,36 @@ def evaluate(
         order = build_order(funding_request, rule, amount, now, person.run)
         problems = [*check_amount(order), *check_limits(order, person.limits, holdings, orders, now)]
         if not problems:
-            return Evaluation(order, [])
+            return Evaluation(to_real(order, earlier) if person.mode is Mode.AUTOMATIC else order, [])
         reasons += [f"{rule.name}: {x}" for x in problems]
     return Evaluation(None, reasons or ["There are no rules"])
+
+
+def find_earlier(funding_request: FundingRequest, person: Person, orders: Sequence[Order]) -> RealOrder | None:
+    """Get the real order of an opportunity, whatever happened to it."""
+    if person.mode is not Mode.AUTOMATIC:
+        return None
+    found = [x for x in orders if isinstance(x, RealOrder) and x.id_funding_request == funding_request.id]
+    return found[-1] if found else None
+
+
+def find_earlier_obstacle(earlier: RealOrder) -> str | None:
+    """Get why an opportunity can't be ordered again, if so."""
+    if earlier.status is OrderStatus.REJECTED:
+        return "Cumplo rejected it"
+    if earlier.status is OrderStatus.BLOCKED and not earlier.retryable:
+        return f"It was blocked: {earlier.reason}"
+    if earlier.status is OrderStatus.BLOCKED and earlier.attempts >= MAXIMUM_ATTEMPTS:
+        return f"It was blocked {earlier.attempts} times"
+    return None
+
+
+def to_real(order: Order, earlier: RealOrder | None) -> RealOrder:
+    """Turn an order into a request, which lasts little because the opportunity changes."""
+    expires_at = min(order.expires_at, order.created_at + REAL_ORDERS_EXPIRE_IN)
+    attempts = earlier.attempts + 1 if earlier else 1
+    values = order.model_dump() | {"run": None, "expires_at": expires_at}
+    return RealOrder.model_validate(values | {"attempts": attempts, "updated_at": order.created_at})
 
 
 def find_obstacle(
@@ -121,6 +205,9 @@ def find_obstacle(
     obstacles = {
         "The portfolio isn't up to date": now - holdings.as_of > MAXIMUM_AGE,
         "The portfolio doesn't match Cumplo's totals": not holdings.reconciled,
+        "Another order needs attention": any(
+            isinstance(x, RealOrder) and x.status is OrderStatus.UNKNOWN for x in orders
+        ),
         "It isn't in Chilean pesos": funding_request.currency != Currency.CLP,
         "There's already an order": any(x.id_funding_request == id_ for x in orders),
         "Already invested in it": any(x.id_funding_request == id_ for x in holdings.investments),
@@ -140,9 +227,20 @@ def check_rule(funding_request: FundingRequest, rule: Rule, now: datetime) -> st
 
 
 def get_pending(holdings: Holdings, orders: list[Order]) -> list[Order]:
-    """Get the orders that aren't in the portfolio yet."""
+    """
+    Get the orders that aren't in the portfolio yet.
+
+    One that was confirmed before this portfolio and isn't in it was already repaid.
+
+    """
     known = {x.id_funding_request for x in holdings.investments}
-    return [x for x in orders if x.id_funding_request not in known]
+    return [x for x in orders if x.id_funding_request not in known and not _was_repaid(x, holdings)]
+
+
+def _was_repaid(order: Order, holdings: Holdings) -> bool:
+    if not isinstance(order, RealOrder) or order.status is not OrderStatus.CONFIRMED:
+        return False
+    return order.updated_at < holdings.as_of
 
 
 def get_spendable(limits: Limits, holdings: Holdings, orders: list[Order]) -> int:

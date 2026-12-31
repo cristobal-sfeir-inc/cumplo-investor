@@ -13,7 +13,8 @@ from google.cloud.firestore import Client
 
 from cumplo_investor.business.service import InvestingService
 from cumplo_investor.integrations.firestore import FirestoreStore
-from cumplo_investor.ports import Store
+from cumplo_investor.integrations.pubsub import PubSubDispatcher
+from cumplo_investor.ports import Dispatcher, Store
 from cumplo_investor.utils.constants import INVESTING_DATABASE, PROJECT_ID
 
 
@@ -26,9 +27,14 @@ def get_store() -> Store:
 CurrentStore = Annotated[Store, Depends(get_store)]
 
 
-def get_service(store: CurrentStore) -> InvestingService:
+def get_dispatcher() -> Dispatcher:
+    """Get who takes the orders."""
+    return PubSubDispatcher()
+
+
+def get_service(store: CurrentStore, dispatcher: Annotated[Dispatcher, Depends(get_dispatcher)]) -> InvestingService:
     """Get who applies the rules."""
-    return InvestingService(store)
+    return InvestingService(store, dispatcher)
 
 
 def get_id_user(request: Request) -> str:
