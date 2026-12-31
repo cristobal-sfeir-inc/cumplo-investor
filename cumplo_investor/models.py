@@ -93,6 +93,7 @@ class Person(BaseModel):
     mode: Mode = Mode.OFF
     rules: list[Rule] = Field(default_factory=list)
     limits: Limits = Field(default_factory=Limits)  # pyright: ignore[reportArgumentType]
+    run: str | None = None  # NOTE: Changes each time it's turned on, so that what an earlier run did no longer counts
     orders: int = 0  # NOTE: It changes with each order, so that two of them can never use the same budget
 
 
@@ -130,6 +131,7 @@ class Order(BaseModel):
     """Investment that would have been proposed."""
 
     id_funding_request: int
+    run: str | None = None
     rule: str
     amount: int
     entry_fee: int

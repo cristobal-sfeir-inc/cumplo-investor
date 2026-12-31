@@ -4,9 +4,10 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from logging import getLogger
 
+import ulid
 from cumplo_common.models import FundingRequest
 
-from cumplo_investor.business.evaluation import evaluate
+from cumplo_investor.business.evaluation import evaluate, plan_orders
 from cumplo_investor.models import Decision, Limits, Mode, Person, Rule
 from cumplo_investor.ports import Store
 
@@ -47,14 +48,21 @@ class InvestingService:
         return self._store.update_person(id_user, lambda x: x.model_copy(update={"limits": limits}))
 
     def start(self, id_user: str) -> Person:
-        """Start recording what would be done."""
+        """
+        Start recording what would be done.
+
+        It begins from zero, unless it was already on.
+
+        """
 
         def change(person: Person) -> Person:
             if person.limits.missing:
                 raise NotReadyError(f"Missing limits: {', '.join(person.limits.missing)}")
             if not any(x.enabled for x in person.rules):
                 raise NotReadyError("There are no enabled rules")
-            return person.model_copy(update={"mode": Mode.DRY_RUN})
+            if person.mode is Mode.DRY_RUN:
+                return person
+            return person.model_copy(update={"mode": Mode.DRY_RUN, "run": str(ulid.new())})
 
         return self._store.update_person(id_user, change)
 
@@ -66,17 +74,14 @@ class InvestingService:
         """Create the orders that somebody's rules allow, and record why the rest were left out."""
         now, decisions = self._clock(), []
         person, holdings = self._store.get_person(id_user), self._store.get_holdings(id_user)
-        orders = self._store.get_orders(id_user)
-        ordered = {x.id_funding_request for x in orders}
-        for funding_request in funding_requests:
-            if funding_request.id in ordered:
-                continue
-            result = evaluate(funding_request, person, holdings, orders, now)
-            if result.order:
+        for funding_request, plan in plan_orders(
+            funding_requests, person, holdings, self._store.get_orders(id_user), now
+        ):
+            result = plan
+            if plan.order:
                 # NOTE: Decided again with the budget locked, because another worker may be using it
                 result = self._store.place(id_user, lambda p, h, o, x=funding_request: evaluate(x, p, h, o, now))
             if result.order:
-                orders.append(result.order)
                 logger.info(f"Would invest in {funding_request.id} for {id_user}")
             decisions.append(Decision(id_funding_request=funding_request.id, at=now, reasons=result.reasons))
         self._store.save_decisions(id_user, decisions)

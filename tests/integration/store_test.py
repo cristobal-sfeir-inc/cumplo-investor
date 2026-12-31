@@ -66,3 +66,15 @@ def test_many_workers_for_the_same_budget(store: FirestoreStore) -> None:
     assert len(orders) == len({x.id_funding_request for x in orders}) == 3
     assert store.get_person(USER).orders == 3
     assert len(store.get_decisions(USER)) == 6
+
+
+def test_same_opportunity_in_two_runs(store: FirestoreStore) -> None:
+    """Should keep both orders."""
+    store.update_person(USER, lambda _: person())
+    store.save_holdings(USER, holdings())
+    service = InvestingService(store, lambda: NOW)
+    for _ in range(2):
+        service.consider([build(1)], NOW)
+        service.pause(USER)
+        service.start(USER)
+    assert len({x.run for x in store.get_orders(USER)}) == 2
