@@ -102,9 +102,35 @@ def test_open_orders() -> None:
 def test_cash() -> None:
     """Should leave the minimum after the fee and what other orders already use."""
     request, orders, needed = build(fee=5_000), [order(2, fee=5_000)], 2 * (A + 1_000) + 50_000
-    for balance, allowed in ((needed, True), (needed - 1, False)):
+    for balance, amount in ((needed, A), (needed - 1, A - 1_000)):
         result = decide(person(bounds={"minimum_cash": 50_000}), request, holdings(balance=balance), orders)
-        assert bool(result.order) is allowed
+        assert result.order
+        assert result.order.amount == amount
+
+
+@pytest.mark.parametrize(
+    ("balance", "remaining", "amount"),
+    [
+        (10_000_000, 10_000_000, 500_000),  # NOTE: The maximum
+        (502_500, 10_000_000, 500_000),  # NOTE: Exactly the maximum and its fee
+        (502_499, 10_000_000, 499_000),
+        (300_000, 10_000_000, 298_000),
+        (100_500, 10_000_000, 100_000),
+        (100_499, 10_000_000, None),  # NOTE: The fee doesn't fit
+        (0, 10_000_000, None),
+        (-1, 10_000_000, None),
+        (10_000_000, 350_000, 350_000),  # NOTE: What's left of the opportunity
+        (10_000_000, 550_000, 450_000),  # NOTE: Cumplo requires leaving nothing or 100,000
+        (10_000_000, 600_000, 500_000),
+        (300_000, 350_000, 250_000),
+        (10_000_000, 99_999, None),
+    ],
+)
+def test_amount_adapts(balance: int, remaining: int, amount: int | None) -> None:
+    """Should invest the maximum, or less if the balance or the opportunity has less."""
+    result = decide(person(rule(amount=500_000)), build(fee=5_000, remaining=remaining), holdings(balance=balance))
+    assert (result.order.amount if result.order else None) == amount
+    assert bool(result.reasons) is (amount is None)
 
 
 @pytest.mark.parametrize(
