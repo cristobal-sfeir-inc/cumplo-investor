@@ -2,11 +2,12 @@
 
 from http import HTTPStatus
 
+from cumplo_common.models import BaseModel
 from fastapi import APIRouter, HTTPException
 
 from cumplo_investor.business.service import NotReadyError
 from cumplo_investor.dependencies import CurrentService, CurrentStore, CurrentUser
-from cumplo_investor.models import Limits, Person, Rules
+from cumplo_investor.models import Limits, Mode, Person, Rules
 
 router = APIRouter(prefix="/investing")
 
@@ -39,31 +40,42 @@ def _set_limits(id_user: CurrentUser, payload: Limits, service: CurrentService) 
     return _describe(service.set_limits(id_user, payload))
 
 
-@router.post("/start")
-def _start(id_user: CurrentUser, service: CurrentService) -> dict:
-    """
-    Start recording what would be done.
+class ModeChange(BaseModel):
+    """What to do with the opportunities from now on."""
 
-    Nothing is invested.
+    mode: Mode
 
-    """
+
+@router.put("/mode")
+def _set_mode(id_user: CurrentUser, payload: ModeChange, service: CurrentService) -> dict:
+    """Choose between nothing, a practice and ordering automatically."""
     try:
-        return _describe(service.start(id_user))
+        return _describe(service.set_mode(id_user, payload.mode))
     except NotReadyError as error:
         raise HTTPException(HTTPStatus.CONFLICT, detail=str(error)) from None
 
 
 @router.post("/pause")
 def _pause(id_user: CurrentUser, service: CurrentService) -> dict:
-    """Stop everything."""
-    return _describe(service.pause(id_user))
+    """
+    Stop ordering, and say which orders may still be sent.
+
+    Only the permission in cumplo-accountant stops those.
+
+    """
+    return _describe(service.pause(id_user)) | {"may_still_be_sent": service.get_requested(id_user)}
 
 
 @router.get("/orders")
 def _get_orders(id_user: CurrentUser, store: CurrentStore) -> dict:
-    """Get what would have been proposed, the latest first."""
-    orders = sorted(store.get_orders(id_user), key=lambda x: x.created_at, reverse=True)
-    return {"orders": [x.json() for x in orders]}
+    """
+    Get what was ordered, and what would have been while practising.
+
+    The latest first.
+
+    """
+    orders = {"orders": store.get_orders(id_user), "real_orders": store.get_real_orders(id_user)}
+    return {k: [x.json() for x in sorted(v, key=lambda x: x.created_at, reverse=True)] for k, v in orders.items()}
 
 
 @router.get("/decisions")

@@ -10,7 +10,7 @@ from cumplo_common.database import firestore
 from cumplo_common.models import User
 from fastapi.testclient import TestClient
 
-from cumplo_investor.dependencies import get_store
+from cumplo_investor.dependencies import get_dispatcher, get_store
 from cumplo_investor.main import app
 from cumplo_investor.models import Limits
 from tests.conftest import USER, MemoryStore, build, holdings, limits, person
@@ -29,11 +29,14 @@ def user() -> User:
 
 
 @pytest.fixture
-def api(user: User, store: MemoryStore, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient]:
+def api(
+    user: User, store: MemoryStore, dispatcher: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> Generator[TestClient]:
     users = MagicMock()
     users.get.return_value = user
     monkeypatch.setitem(firestore.client.__dict__, "users", users)
     app.dependency_overrides[get_store] = lambda: store
+    app.dependency_overrides[get_dispatcher] = lambda: dispatcher
     yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -48,10 +51,11 @@ def test_from_settings_to_order(api: TestClient, store: MemoryStore) -> None:
     """Should configure, start, receive a portfolio and opportunities, and show the result."""
     now = datetime.now(UTC)
     assert api.get("/investing", headers=HEADERS).json()["missing_limits"] == list(Limits.model_fields)
-    assert api.post("/investing/start", headers=HEADERS).status_code == 409
+    practice = {"mode": "DRY_RUN"}
+    assert api.put("/investing/mode", json=practice, headers=HEADERS).status_code == 409
     assert api.put("/investing/rules", json={"rules": [RULE]}, headers=HEADERS).json()["rules"][0]["amount"] == 100_000
     assert api.put("/investing/limits", json=limits().json(), headers=HEADERS).json()["missing_limits"] == []
-    assert api.post("/investing/start", headers=HEADERS).json()["mode"] == "DRY_RUN"
+    assert api.put("/investing/mode", json=practice, headers=HEADERS).json()["mode"] == "DRY_RUN"
 
     assert api.post("/holdings", json=push(holdings(as_of=now).json())).status_code == 204
     assert api.post("/opportunities", json=push([build(1).json()], now)).status_code == 204
@@ -87,7 +91,27 @@ def test_opportunities_come_only_from_the_system(api: TestClient, store: MemoryS
 
 
 def test_cannot_invest() -> None:
-    """Should contain no way to contact Cumplo or anybody else."""
-    code = "\n".join(x.read_text() for x in Path("cumplo_investor").rglob("*.py")).lower()
-    for word in ("httpx", "requests.", "urllib.request", "cumplo.cl", "password", "publish("):
-        assert word not in code
+    """Should contain no way to contact Cumplo, and only one to contact the rest of the system."""
+    files = {x.name: x.read_text().lower() for x in Path("cumplo_investor").rglob("*.py")}
+    for word in ("httpx", "requests.", "urllib.request", "cumplo.cl", "password"):
+        assert not [name for name, code in files.items() if word in code]
+    assert [name for name, code in files.items() if "cloudpubsub" in code] == ["pubsub.py"]
+    assert files["pubsub.py"].count("publish(") == 1
+
+
+def test_automatic(api: TestClient, store: MemoryStore, dispatcher: MagicMock) -> None:
+    """Should request an order, hold its alert and note the answers, which only the system can give."""
+    now = datetime.now(UTC)
+    store.person, store.holdings = person(), holdings(as_of=now)
+    assert api.put("/investing/mode", json={"mode": "AUTOMATIC"}, headers=HEADERS).json()["mode"] == "AUTOMATIC"
+    assert api.post("/opportunities/held", json=[build(1).json()], headers=HEADERS).json() == {"held": [1]}
+    assert api.post("/opportunities", json=push([build(1).json()], now)).status_code == 204
+    dispatcher.dispatch.assert_called_once()
+
+    result = {"id": 1, "status": "accepted", "at": now.isoformat()}
+    assert api.post("/settlements", json=result, headers=HEADERS).status_code == 403
+    assert api.post("/settlements", json=push(result)).status_code == 204
+    [order] = api.get("/investing/orders", headers=HEADERS).json()["real_orders"]
+    assert (order["id_funding_request"], order["status"]) == (1, "accepted")
+    assert api.post("/opportunities/held", json=[build(1).json()]).status_code == 401
+    assert api.put("/investing/mode", json={"mode": "MAYBE"}, headers=HEADERS).status_code == 422

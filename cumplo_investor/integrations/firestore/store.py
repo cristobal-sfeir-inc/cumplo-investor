@@ -3,12 +3,15 @@ Keeps rules, orders and decisions in Firestore.
 
 - `people/{id_user}`: settings. Every order changes this document, which makes them wait for each other.
 - `people/{id_user}/state/holdings` and `/state/board`: latest portfolio, and latest reasons by opportunity.
+- `people/{id_user}/state/consideration`: when the opportunities were last considered.
 - `people/{id_user}/orders/{run}-{id}`: by opportunity, in each run. The first run had no name, so it's only the ID.
+- `people/{id_user}/real_orders/{id}`: by opportunity. Those are really requested.
 - `people/{id_user}/decisions/{id}`: by opportunity.
 
 """
 
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 from cumplo_common.models import BaseModel, Holdings
@@ -16,7 +19,7 @@ from google.cloud.firestore import Client, DocumentReference, FieldFilter, Trans
 from google.cloud.firestore import transactional as run_in_transaction
 
 from cumplo_investor.business.evaluation import Evaluation
-from cumplo_investor.models import Decision, Mode, Order, Person
+from cumplo_investor.models import Decision, Mode, Order, Person, RealOrder
 from cumplo_investor.ports import Evaluate
 
 BATCH_SIZE = 400
@@ -71,28 +74,62 @@ class FirestoreStore:
         save(self._client.transaction())
 
     def get_orders(self, id_user: str) -> list[Order]:
-        """Get every order."""
+        """Get every practice order."""
         return [Order.model_validate(x.to_dict()) for x in self._people.document(id_user).collection("orders").stream()]
 
+    def get_real_orders(self, id_user: str) -> list[RealOrder]:
+        """Get every real order."""
+        orders = self._people.document(id_user).collection("real_orders").stream()
+        return [RealOrder.model_validate(x.to_dict()) for x in orders]
+
+    def update_real_order(self, id_user: str, id_order: int, change: Callable[[RealOrder], RealOrder]) -> None:
+        """Change a real order atomically, if it exists."""
+        document = self._people.document(id_user).collection("real_orders").document(str(id_order))
+
+        @run_in_transaction
+        def update(transaction: Transaction) -> None:
+            if (order := _read(document, RealOrder, transaction)) and (changed := change(order)) != order:
+                transaction.set(document, _dump(changed))
+
+        update(self._client.transaction())
+
     def place(self, id_user: str, evaluate: Evaluate) -> Evaluation:
-        """Decide with everything locked, and create the order if there's one."""
+        """
+        Decide with everything locked, and create the order if there's one.
+
+        It uses the real orders or the practice ones, depending on the mode at that moment.
+
+        """
         document = self._people.document(id_user)
 
         @run_in_transaction
         def place(transaction: Transaction) -> Evaluation:
             person = _read(document, Person, transaction) or Person()
             holdings = _read(self._state(id_user, "holdings"), Holdings, transaction)
-            orders = [
-                Order.model_validate(x.to_dict()) for x in document.collection("orders").stream(transaction=transaction)
-            ]
+            is_real = person.mode is Mode.AUTOMATIC
+            collection, model = (
+                document.collection("real_orders" if is_real else "orders"),
+                RealOrder if is_real else Order,
+            )
+            orders = [model.model_validate(x.to_dict()) for x in collection.stream(transaction=transaction)]
             result = evaluate(person, holdings, orders)
             if result.order:
-                order = document.collection("orders").document(_get_id(result.order))
-                transaction.create(order, _dump(result.order))
+                # NOTE: A real order replaces its earlier attempt, which was never sent
+                write = transaction.set if is_real else transaction.create
+                write(collection.document(_get_id(result.order)), _dump(result.order))
                 transaction.update(document, {"orders": person.orders + 1})
             return result
 
         return place(self._client.transaction())
+
+    def get_considered_at(self, id_user: str) -> datetime | None:
+        """Get when the opportunities were last considered for somebody, without errors."""
+        data = self._state(id_user, "consideration").get().to_dict()
+        return data["at"] if data else None
+
+    def save_considered_at(self, id_user: str, at: datetime) -> None:
+        """Note that the opportunities were considered for somebody."""
+        self._state(id_user, "consideration").set({"at": at})
 
     def get_decisions(self, id_user: str) -> list[Decision]:
         """Get the latest decision about each opportunity."""

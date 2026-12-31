@@ -2,6 +2,7 @@ import os
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import MagicMock
 
 # NOTE: Must be set before the application is imported
 os.environ.setdefault("IS_TESTING", "1")
@@ -12,7 +13,7 @@ from cumplo_common.models import FundingRequest, Holding, Holdings
 
 from cumplo_investor.business.evaluation import Evaluation
 from cumplo_investor.business.service import InvestingService
-from cumplo_investor.models import Decision, Limits, Mode, Order, Person, Rule
+from cumplo_investor.models import Decision, Limits, Mode, Order, Person, RealOrder, Rule
 from cumplo_investor.ports import Evaluate
 
 NOW = datetime(2027, 1, 6, 15, tzinfo=UTC)  # NOTE: Wednesday at noon in Chile
@@ -80,6 +81,8 @@ class MemoryStore:
         self.person, self.holdings = Person(), holdings()
         self.orders: list[Order] = []
         self.decisions: dict[int, Decision] = {}
+        self.real_orders: dict[int, RealOrder] = {}
+        self.considered_at: datetime | None = NOW
 
     def list_active(self) -> list[str]:
         return [] if self.person.mode is Mode.OFF else [USER]
@@ -101,9 +104,28 @@ class MemoryStore:
         return list(self.orders)
 
     def place(self, id_user: str, evaluate: Evaluate) -> Evaluation:
+        if self.person.mode is Mode.AUTOMATIC:
+            result = evaluate(self.person, self.holdings, list(self.real_orders.values()))
+            if result.order:
+                assert isinstance(result.order, RealOrder)
+                self.real_orders[result.order.id_funding_request] = result.order
+            return result
         result = evaluate(self.person, self.holdings, self.orders)
         self.orders += [result.order] if result.order else []
         return result
+
+    def get_real_orders(self, id_user: str) -> list[RealOrder]:
+        return list(self.real_orders.values())
+
+    def update_real_order(self, id_user: str, id_order: int, change: Callable[[RealOrder], RealOrder]) -> None:
+        if id_order in self.real_orders:
+            self.real_orders[id_order] = change(self.real_orders[id_order])
+
+    def get_considered_at(self, id_user: str) -> datetime | None:
+        return self.considered_at
+
+    def save_considered_at(self, id_user: str, at: datetime) -> None:
+        self.considered_at = at
 
     def get_decisions(self, id_user: str) -> list[Decision]:
         return list(self.decisions.values())
@@ -136,5 +158,10 @@ def clock() -> Clock:
 
 
 @pytest.fixture
-def service(store: MemoryStore, clock: Clock) -> InvestingService:
-    return InvestingService(store, clock)
+def dispatcher() -> MagicMock:
+    return MagicMock()
+
+
+@pytest.fixture
+def service(store: MemoryStore, dispatcher: MagicMock, clock: Clock) -> InvestingService:
+    return InvestingService(store, dispatcher, clock)

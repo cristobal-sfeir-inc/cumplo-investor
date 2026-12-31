@@ -39,19 +39,19 @@ def test_one_person_fails(clock: Clock) -> None:
     store.list_active.return_value = ["a", "b"]
     store.get_person.side_effect = [RuntimeError("Down"), person()]
     store.get_orders.return_value = []
-    InvestingService(store, clock).consider([], NOW)
+    InvestingService(store, MagicMock(), clock).consider([], NOW)
     store.save_decisions.assert_called_once_with("b", [])
 
 
 def test_start_and_pause(service: InvestingService, store: MemoryStore) -> None:
     """Should need rules and every limit, and stop at once."""
     with pytest.raises(NotReadyError, match="per_order"):
-        service.start(USER)
+        service.set_mode(USER, Mode.DRY_RUN)
     service.set_limits(USER, limits())
     with pytest.raises(NotReadyError, match="rules"):
-        service.start(USER)
+        service.set_mode(USER, Mode.DRY_RUN)
     service.set_rules(USER, [rule()])
-    assert service.start(USER).mode is Mode.DRY_RUN
+    assert service.set_mode(USER, Mode.DRY_RUN).mode is Mode.DRY_RUN
     service.pause(USER)
     service.consider([build(1)], NOW)
     assert not store.orders
@@ -61,12 +61,12 @@ def test_each_run_starts_from_zero(service: InvestingService, store: MemoryStore
     """Should ignore the orders of earlier runs, but not when it's started while it's on."""
     store.person, store.holdings = person(), holdings(balance=200_000)
     service.consider([build(1)], NOW)
-    service.start(USER)
+    service.set_mode(USER, Mode.DRY_RUN)
     service.consider([build(1), build(2)], NOW)
     assert [x.id_funding_request for x in store.orders] == [1]
 
     service.pause(USER)
-    service.start(USER)
+    service.set_mode(USER, Mode.DRY_RUN)
     service.consider([build(1), build(2)], NOW)
     assert [x.id_funding_request for x in store.orders] == [1, 1]
     assert store.orders[0].run != store.orders[1].run
