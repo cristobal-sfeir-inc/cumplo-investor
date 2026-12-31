@@ -18,6 +18,7 @@ from cumplo_investor.models import MINIMUM_INVESTMENT, Limits, Mode, Order, Pers
 from cumplo_investor.utils.constants import TIMEZONE
 
 MAXIMUM_AGE = timedelta(hours=2)  # NOTE: Accounts are read every hour
+ROUNDING = 1_000  # So that spending what's left gives a tidy amount
 
 
 class Evaluation(NamedTuple):
@@ -45,7 +46,11 @@ def evaluate(
         if problem := check_rule(funding_request, rule, now):
             reasons.append(f"{rule.name}: {problem}")
             continue
-        order = build_order(funding_request, rule, now)
+        spendable = get_spendable(person.limits, holdings, orders)
+        if not (amount := choose_amount(funding_request, rule.amount, spendable)):
+            reasons.append(f"{rule.name}: the balance isn't enough")
+            continue
+        order = build_order(funding_request, rule, amount, now)
         problems = [*check_amount(order), *check_limits(order, person.limits, holdings, orders, now)]
         if not problems:
             return Evaluation(order, [])
@@ -86,14 +91,45 @@ def check_rule(funding_request: FundingRequest, rule: Rule, now: datetime) -> st
     return None
 
 
-def build_order(funding_request: FundingRequest, rule: Rule, now: datetime) -> Order:
+def get_pending(holdings: Holdings, orders: list[Order]) -> list[Order]:
+    """Get the orders that aren't in the portfolio yet."""
+    known = {x.id_funding_request for x in holdings.investments}
+    return [x for x in orders if x.id_funding_request not in known]
+
+
+def get_spendable(limits: Limits, holdings: Holdings, orders: list[Order]) -> int:
+    """Get what's available after the pending orders and the cash that must be kept."""
+    committed = sum(x.amount + x.entry_fee for x in get_pending(holdings, orders))
+    return holdings.balance - committed - (limits.minimum_cash or 0)
+
+
+def choose_amount(funding_request: FundingRequest, maximum: int, spendable: int) -> int:
+    """
+    Choose the largest amount up to the maximum that the balance and the opportunity allow.
+
+    It's zero when the balance doesn't reach the minimum of Cumplo.
+
+    """
+    simulation, remaining = funding_request.simulation, funding_request.maximum_investment
+    affordable = int(Decimal(spendable) / (1 + Decimal(simulation.upfront_fee) / simulation.capital))
+    affordable -= affordable % ROUNDING
+    if affordable < MINIMUM_INVESTMENT:
+        return 0
+
+    amount = min(maximum, affordable, remaining)
+    if 0 < remaining - amount < MINIMUM_INVESTMENT <= remaining - MINIMUM_INVESTMENT:
+        return remaining - MINIMUM_INVESTMENT  # NOTE: What's left must be enough for somebody else
+    return amount
+
+
+def build_order(funding_request: FundingRequest, rule: Rule, amount: int, now: datetime) -> Order:
     """Build the order of a rule."""
     simulation = funding_request.simulation
-    fee = Decimal(rule.amount) * simulation.upfront_fee / simulation.capital
+    fee = Decimal(amount) * simulation.upfront_fee / simulation.capital
     return Order(
         id_funding_request=funding_request.id,
         rule=rule.name,
-        amount=rule.amount,
+        amount=amount,
         entry_fee=int(fee.to_integral_value(ROUND_CEILING)),
         terms=Terms.of(funding_request),
         created_at=now,
@@ -116,11 +152,9 @@ def check_amount(order: Order) -> list[str]:
 
 def check_limits(order: Order, limits: Limits, holdings: Holdings, orders: list[Order], now: datetime) -> list[str]:
     """Get every limit that an order would exceed."""
-    known = {x.id_funding_request for x in holdings.investments}
-    pending = [x for x in orders if x.id_funding_request not in known]  # NOTE: The rest are already in the portfolio
+    pending = get_pending(holdings, orders)
     today = now.astimezone(TIMEZONE).date()
     dated = [(x.created_at.astimezone(TIMEZONE).date(), x.amount) for x in orders]
-    committed = sum(x.amount + x.entry_fee for x in pending)
 
     used = {
         "per_order": 0,
@@ -132,7 +166,7 @@ def check_limits(order: Order, limits: Limits, holdings: Holdings, orders: list[
     problems = [f"over the limit {k}" for k, v in used.items() if v + order.amount > getattr(limits, k)]
     if len([x for x in orders if x.expires_at > now]) + 1 > (limits.open_orders or 0):
         problems.append("over the limit open_orders")
-    if holdings.balance - committed - order.amount - order.entry_fee < (limits.minimum_cash or 0):
+    if get_spendable(limits, holdings, orders) < order.amount + order.entry_fee:
         problems.append("under the limit minimum_cash")
     return problems + _check_exposure(order, limits, holdings, pending)
 

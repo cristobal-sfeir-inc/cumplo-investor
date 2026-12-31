@@ -34,7 +34,9 @@ class Rule(BaseModel):
     name: str = Field(min_length=1, max_length=50)
     enabled: bool = True
     filter: FilterConfiguration  # NOTE: A copy, so that changing the filters of the alerts never affects this
-    amount: int = Field(ge=MINIMUM_INVESTMENT)
+    amount: int = Field(
+        ge=MINIMUM_INVESTMENT
+    )  # NOTE: A maximum. It's less when the balance or the opportunity has less
     expires_in_minutes: int = Field(ge=5, le=24 * 60)
     from_hour: int = Field(ge=0, le=23)  # In Chile's time
     to_hour: int = Field(ge=1, le=24)
