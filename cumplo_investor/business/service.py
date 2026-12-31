@@ -87,7 +87,12 @@ class InvestingService:
         return self._store.update_person(id_user, change)
 
     def pause(self, id_user: str) -> Person:
-        """Stop ordering. Those that were already requested may still be sent, until they expire."""
+        """
+        Stop ordering.
+
+        Those that were already requested may still be sent, until they expire.
+
+        """
         return self._store.update_person(id_user, lambda x: x.model_copy(update={"mode": Mode.OFF}))
 
     def get_requested(self, id_user: str) -> list[int]:
