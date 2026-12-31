@@ -20,7 +20,8 @@ Python 3.13, Poetry 2.4.x.
 - **Whenever something is missing, old or doesn't add up, the answer is no.**
 - **Orders are created inside a transaction that also changes the person's document**, so that two workers never use the
   same budget. Never create one in another way.
-- There's one order per person and opportunity, ever. Its ID is the opportunity's.
+- There's one order per person, run and opportunity. A run starts each time it's turned on, and ignores the earlier ones.
+- `plan_orders` is the only way to decide about several opportunities: the best net return uses the money first.
 - Nothing here may contact Cumplo or hold a password. A test checks it.
 - Payments, amounts and limits are whole Chilean pesos. Days, weeks and months follow Chile's time.
 - Without payers, the borrower counts as the payer for `per_payer`.

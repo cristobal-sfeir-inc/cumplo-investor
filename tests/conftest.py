@@ -21,12 +21,23 @@ PLENTY = 1_000_000_000
 
 
 def build(
-    id_: int = 1, remaining: int = 10_000_000, fee: int = 0, payer: str | None = None, **changes: Any
+    id_: int = 1,
+    remaining: int = 10_000_000,
+    fee: int = 0,
+    payer: str | None = None,
+    profit: int = 50_000,
+    **changes: Any,
 ) -> FundingRequest:
     """Build an opportunity."""
     empty = {"amount": 0, "count": 0}
     portfolio = dict.fromkeys(("cured", "active", "overdue", "on_time", "delinquent"), empty)
-    payment = {"amount": 1_050_000, "capital": 1_000_000, "exit_fee": 0, "interest": 50_000, "date": "2027-06-01"}
+    payment = {
+        "amount": 1_000_000 + profit,
+        "capital": 1_000_000,
+        "exit_fee": 0,
+        "interest": profit,
+        "date": "2027-06-01",
+    }
     return FundingRequest.model_validate({
         "id": id_, "amount": 20_000_000, "irr": 12.5, "due_date": "2027-06-01", "raised_amount": 20_000_000 - remaining,
         "maximum_investment": remaining, "investors": 3, "raised_percentage": 0.5, "credit_type": "FACTORING",
@@ -42,7 +53,7 @@ def build(
 
 def rule(**changes: Any) -> Rule:
     """Build a rule that accepts everything with some return."""
-    values = {"name": "R", "filter": {"minimum_irr": 1}, "amount": 200_000, "expires_in_minutes": 60}
+    values = {"name": "R", "filter": {"minimum_monthly_net_return": 0.001}, "amount": 200_000, "expires_in_minutes": 60}
     return Rule.model_validate(values | {"from_hour": 0, "to_hour": 24} | changes)
 
 

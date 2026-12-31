@@ -6,7 +6,7 @@ import pytest
 from cumplo_common.models import FundingRequest, Holding, Holdings
 from pydantic import ValidationError
 
-from cumplo_investor.business.evaluation import Evaluation, evaluate, normalize
+from cumplo_investor.business.evaluation import Evaluation, evaluate, normalize, plan_orders
 from cumplo_investor.models import Limits, Mode, Order, Person
 from tests.conftest import NOW, build, holdings, limits, person, rule
 
@@ -171,7 +171,7 @@ def test_unknown_companies() -> None:
 
 def test_rules_in_order() -> None:
     """Should use the first one that allows it, and explain the rest otherwise."""
-    strict, off = rule(name="Strict", filter={"minimum_irr": 50}), rule(name="Off", enabled=False)
+    strict, off = rule(name="Strict", filter={"minimum_monthly_net_return": 0.5}), rule(name="Off", enabled=False)
     result = decide(person(strict, off, rule(name="Easy")))
     assert result.order
     assert result.order.rule == "Easy"
@@ -192,6 +192,35 @@ def test_hours(now: datetime, *, allowed: bool) -> None:
     """Should use Chile's time, from nine to six."""
     who = person(rule(from_hour=9, to_hour=18))
     assert bool(evaluate(build(), who, holdings(as_of=now), [], now).order) is allowed
+
+
+def test_best_return_first() -> None:
+    """Should use the money in the best one, whatever the order or the IRR, and always the same way."""
+    offers = [build(4, profit=60_000), build(1, irr=90), build(3, profit=60_000), build(2, profit=40_000)]
+    for _ in range(10):
+        random.shuffle(offers)
+        plan = plan_orders(offers, person(), holdings(balance=2 * A), [], NOW)
+        assert [x.funding_request.id for x in plan] == [3, 4, 1, 2]
+        assert [bool(x.evaluation.order) for x in plan] == [True, True, False, False]
+
+
+def test_unknown_return_goes_last() -> None:
+    """Should not fail, and prefer anything known."""
+    unknown = build(1)
+    unknown.simulation.installments = []
+    assert [x.funding_request.id for x in plan_orders([unknown, build(2)], person(), holdings(), [], NOW)] == [2, 1]
+
+
+@pytest.mark.parametrize(
+    ("on_time", "active", "allowed"), [(19, 0, False), (20, 0, True), (21, 0, True), (15, 5, False)]
+)
+def test_repaid_credits(on_time: int, active: int, *, allowed: bool) -> None:
+    """Should count only the credits that were paid back."""
+    portfolio = build().borrower.portfolio.model_dump()
+    portfolio["on_time"], portfolio["active"] = {"amount": 9, "count": on_time}, {"amount": 9, "count": active}
+    condition = {"category": "paid", "unit": "count", "minimum": 20}
+    request = build(borrower={"name": "Company", "portfolio": portfolio})
+    assert bool(decide(person(rule(filter={"portfolio": [condition]})), request).order) is allowed
 
 
 def test_names() -> None:

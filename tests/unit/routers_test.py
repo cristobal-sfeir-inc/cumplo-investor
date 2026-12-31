@@ -17,7 +17,7 @@ from tests.conftest import USER, MemoryStore, build, holdings, limits, person
 
 HEADERS = {"X-API-KEY": "key"}
 RULE = {
-    "name": "Short", "filter": {"maximum_duration": 200, "minimum_net_return": 0.01}, "amount": 100_000,
+    "name": "Short", "filter": {"maximum_duration": 200, "minimum_monthly_net_return": 0.01}, "amount": 100_000,
     "expires_in_minutes": 30, "from_hour": 0, "to_hour": 24,
 }  # fmt: skip
 

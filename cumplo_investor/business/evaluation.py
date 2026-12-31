@@ -28,6 +28,53 @@ class Evaluation(NamedTuple):
     reasons: list[str]
 
 
+class Proposal(NamedTuple):
+    """Opportunity, and what was decided about it."""
+
+    funding_request: FundingRequest
+    evaluation: Evaluation
+
+
+def plan_orders(
+    funding_requests: Iterable[FundingRequest],
+    person: Person,
+    holdings: Holdings | None,
+    orders: list[Order],
+    now: datetime,
+) -> list[Proposal]:
+    """
+    Decide what to do with many opportunities, using the money in the best ones first.
+
+    Those that already have an order are left out.
+
+    """
+    orders = get_current(orders, person)
+    ordered = {x.id_funding_request for x in orders}
+    proposals: list[Proposal] = []
+    for funding_request in prioritize(funding_requests):
+        if funding_request.id in ordered:
+            continue
+        evaluation = evaluate(funding_request, person, holdings, orders, now)
+        orders += [evaluation.order] if evaluation.order else []
+        proposals.append(Proposal(funding_request, evaluation))
+    return proposals
+
+
+def prioritize(funding_requests: Iterable[FundingRequest]) -> list[FundingRequest]:
+    """
+    Sort by net return, best first.
+
+    The unknown ones go last, and the oldest wins a tie.
+
+    """
+    return sorted(funding_requests, key=lambda x: (x.net_annual_return is None, -(x.net_annual_return or 0), x.id))
+
+
+def get_current(orders: list[Order], person: Person) -> list[Order]:
+    """Get the orders of the current run, because the money of earlier ones was never used."""
+    return [x for x in orders if x.run == person.run]
+
+
 def evaluate(
     funding_request: FundingRequest, person: Person, holdings: Holdings | None, orders: list[Order], now: datetime
 ) -> Evaluation:
@@ -37,6 +84,7 @@ def evaluate(
     The first rule that allows it wins.
 
     """
+    orders = get_current(orders, person)
     if obstacle := find_obstacle(funding_request, person, holdings, orders, now):
         return Evaluation(None, [obstacle])
     assert holdings
@@ -50,7 +98,7 @@ def evaluate(
         if not (amount := choose_amount(funding_request, rule.amount, spendable)):
             reasons.append(f"{rule.name}: the balance isn't enough")
             continue
-        order = build_order(funding_request, rule, amount, now)
+        order = build_order(funding_request, rule, amount, now, person.run)
         problems = [*check_amount(order), *check_limits(order, person.limits, holdings, orders, now)]
         if not problems:
             return Evaluation(order, [])
@@ -122,12 +170,13 @@ def choose_amount(funding_request: FundingRequest, maximum: int, spendable: int)
     return amount
 
 
-def build_order(funding_request: FundingRequest, rule: Rule, amount: int, now: datetime) -> Order:
+def build_order(funding_request: FundingRequest, rule: Rule, amount: int, now: datetime, run: str | None) -> Order:
     """Build the order of a rule."""
     simulation = funding_request.simulation
     fee = Decimal(amount) * simulation.upfront_fee / simulation.capital
     return Order(
         id_funding_request=funding_request.id,
+        run=run,
         rule=rule.name,
         amount=amount,
         entry_fee=int(fee.to_integral_value(ROUND_CEILING)),

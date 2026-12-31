@@ -3,7 +3,8 @@ Keeps rules, orders and decisions in Firestore.
 
 - `people/{id_user}`: settings. Every order changes this document, which makes them wait for each other.
 - `people/{id_user}/state/holdings` and `/state/board`: latest portfolio, and latest reasons by opportunity.
-- `people/{id_user}/orders/{id}` and `/decisions/{id}`: by opportunity.
+- `people/{id_user}/orders/{run}-{id}`: by opportunity, in each run. The first run had no name, so it's only the ID.
+- `people/{id_user}/decisions/{id}`: by opportunity.
 
 """
 
@@ -86,7 +87,7 @@ class FirestoreStore:
             ]
             result = evaluate(person, holdings, orders)
             if result.order:
-                order = document.collection("orders").document(str(result.order.id_funding_request))
+                order = document.collection("orders").document(_get_id(result.order))
                 transaction.create(order, _dump(result.order))
                 transaction.update(document, {"orders": person.orders + 1})
             return result
@@ -116,6 +117,11 @@ class FirestoreStore:
     def _state(self, id_user: str, name: str) -> DocumentReference:
         """Get one of the documents that are replaced on each reading."""
         return self._people.document(id_user).collection("state").document(name)
+
+
+def _get_id(order: Order) -> str:
+    """Get the ID of an order, which allows only one for each opportunity in a run."""
+    return f"{order.run}-{order.id_funding_request}" if order.run else str(order.id_funding_request)
 
 
 def _dump(model: BaseModel) -> dict[str, Any]:
